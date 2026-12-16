@@ -307,6 +307,7 @@ var Mock=(function(){
   return {
     getState:function(since){var d=load();if(since&&+since===d.ver)return {same:true,ver:d.ver};return state(d);},
     setField:function(team,f,v){var d=load();d.teams[team-1][f]=num(v);d.teams[team-1].at=Date.now();save(d);return state(d);},
+    setFields:function(items){var d=load();items.forEach(function(it){d.teams[it[0]-1][it[1]]=num(it[2]);d.teams[it[0]-1].at=Date.now();});save(d);return state(d);},
     saveSettings:function(o,p){var d=load();pin(d,p);['year','school','date','title','subtitle','teamCount','chairMul','chairBase','ttakjiMul'].forEach(function(k){if(o[k]!==undefined)d.settings[k]=String(o[k]).trim();});
       var tc=Math.round(+d.settings.teamCount);if(!(tc>=1&&tc<=40))throw new Error('팀 수는 1~40 사이여야 합니다.');d.settings.teamCount=tc;
       if(o.newPin)d.pin=String(o.newPin);if(o.clearPin)d.pin='';save(d);return state(d);},
@@ -484,20 +485,32 @@ function queueSave(el,delay){
   if(raw!==''&&isNaN(Number(raw))){el.classList.add('err');return;}
   el.classList.remove('err','saved');el.classList.add('pending');
   var p=pending[key]||(pending[key]={});
-  clearTimeout(p.timer);p.value=raw;
-  p.timer=setTimeout(function(){sendField(el,key);},delay);
+  clearTimeout(p.timer);p.value=raw;p.el=el;p.ready=false;
+  p.timer=setTimeout(function(){p.ready=true;flushSaves();},delay);
 }
-function sendField(el,key){
-  var p=pending[key];if(!p)return;
-  var my=++seq;p.seq=my;p.sending=true;
-  var parts=key.split(':');
-  call('setField',+parts[0],parts[1],p.value).then(function(st){
-    if(pending[key]&&pending[key].seq===my){delete pending[key];el.classList.remove('pending');el.classList.add('saved');setTimeout(function(){el.classList.remove('saved');},1200);}
+/* 이 화면에서 저장할 칸들을 한 번에 묶어 보냅니다(동시에 1건만 전송, 실패 시 자동 재시도). */
+var saving=false, retryTimer=null;
+function flushSaves(){
+  if(saving)return;
+  var keys=Object.keys(pending).filter(function(k){return pending[k].ready;});
+  if(!keys.length)return;
+  saving=true;
+  var items=keys.map(function(k){var a=k.split(':');pending[k].sent=pending[k].value;return [+a[0],a[1],pending[k].value];});
+  call('setFields',items).then(function(st){
+    keys.forEach(function(k){
+      var p=pending[k];if(!p)return;
+      if(p.value===p.sent&&p.ready){
+        delete pending[k];
+        p.el.classList.remove('pending','err');p.el.classList.add('saved');
+        (function(el){setTimeout(function(){el.classList.remove('saved');},1200);})(p.el);
+      }
+    });
     applyState(st);
   },function(e){
-    if(pending[key]&&pending[key].seq===my){p.sending=false;el.classList.remove('pending');el.classList.add('err');}
-    toast('저장 실패: '+errMsg(e)+' (다시 입력해 주세요)',true);
-  });
+    keys.forEach(function(k){var p=pending[k];if(p)p.el.classList.add('err');});
+    toast('저장 지연: '+errMsg(e)+' — 자동으로 다시 저장합니다.',true);
+    clearTimeout(retryTimer);retryTimer=setTimeout(function(){retryTimer=null;flushSaves();},3000);
+  }).then(function(){saving=false;if(!retryTimer)flushSaves();});
 }
 function localCalc(){
   if(!S)return;

@@ -35,6 +35,7 @@ var CACHE_SEC = 21600;
 var API_ACTIONS = {
   getState: function (a) { return getState(a[0]); },
   setField: function (a) { return setField(a[0], a[1], a[2]); },
+  setFields: function (a) { return setFields(a[0]); },
   saveSettings: function (a) { return saveSettings(a[0] || {}, a[1]); },
   archiveResults: function (a) { return archiveResults(a[0]); },
   resetScores: function (a) { return resetScores(a[0], a[1]); },
@@ -111,6 +112,29 @@ function setField(team, field, value) {
     var row = team + 1;
     sh.getRange(row, FIELDS.indexOf(field) + 2).setValue(v);
     sh.getRange(row, HEAD.length).setValue(new Date());
+    return publish_();
+  } finally { lock.releaseLock(); }
+}
+
+/** 여러 칸을 한 번에 저장합니다. items: [[팀, 항목, 값], ...] */
+function setFields(items) {
+  if (!items || !items.length) return getState();
+  if (items.length > 400) throw new Error('한 번에 저장할 수 있는 칸이 너무 많습니다.');
+  var cells = items.map(function (it) {
+    var team = Number(it[0]), field = it[1];
+    if (FIELDS.indexOf(field) < 0) throw new Error('알 수 없는 항목입니다.');
+    if (!(team >= 1 && team <= MAX_TEAMS)) throw new Error('팀 번호가 올바르지 않습니다.');
+    return [team + 1, FIELDS.indexOf(field) + 2, cleanNum_(it[2])];
+  });
+  var lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    var sh = ensureSheets_().team;
+    var now = new Date();
+    cells.forEach(function (c) {
+      sh.getRange(c[0], c[1]).setValue(c[2]);
+      sh.getRange(c[0], HEAD.length).setValue(now);
+    });
     return publish_();
   } finally { lock.releaseLock(); }
 }
