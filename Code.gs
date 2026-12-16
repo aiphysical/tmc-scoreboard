@@ -89,15 +89,30 @@ function setup() {
 
 /* ---------------- 클라이언트가 호출하는 함수 ---------------- */
 
+var REFRESH_MS = 15000; // 이 시간마다 시트를 다시 읽어 화면을 시트와 맞춥니다(자가 복구)
+
 function getState(sinceVer) {
   var cache = CacheService.getScriptCache();
-  var ver = cache.get('ver');
-  if (ver && sinceVer && String(sinceVer) === ver) return { same: true, ver: Number(ver) };
-  var json = cache.get('state');
-  if (ver && json) return JSON.parse(json);
+  var got = cache.getAll(['ver', 'state', 'pubAt']);
+  var ver = got.ver, json = got.state, pubAt = Number(got.pubAt || 0);
+  var reply = function (v, j) {
+    if (sinceVer && String(sinceVer) === String(v)) return { same: true, ver: Number(v) };
+    return typeof j === 'string' ? JSON.parse(j) : j;
+  };
+  if (ver && json && Date.now() - pubAt < REFRESH_MS) return reply(ver, json);
   var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try { return publish_(); } finally { lock.releaseLock(); }
+  if (!lock.tryLock(3000)) {
+    if (ver && json) return reply(ver, json);   // 다른 저장이 진행 중이면 기존 상태로 응답
+    lock.waitLock(20000);
+  }
+  try {
+    // 잠금을 기다리는 동안 다른 요청이 이미 새로 고쳤으면 그 결과를 그대로 씁니다.
+    got = cache.getAll(['ver', 'state', 'pubAt']);
+    if (got.ver && got.state && Date.now() - Number(got.pubAt || 0) < REFRESH_MS) return reply(got.ver, got.state);
+    cache.remove('settings');   // 시트에서 직접 고친 설정도 반영
+    var st = publish_();
+  } finally { lock.releaseLock(); }
+  return reply(st.ver, st);
 }
 
 function setField(team, field, value) {
@@ -117,13 +132,21 @@ function setFields(items) {
   var lock = LockService.getScriptLock();
   lock.waitLock(28000);
   try {
-    var vals = readBlock_();          // 시트 읽기 1번
+    var vals = readBlock_();
+    var sh = ensureSheets_().team;
     var now = new Date();
+    var rows = {};
+    // 바뀐 칸만 씁니다. 다른 선생님이 동시에 저장한 칸은 절대 덮어쓰지 않습니다.
     cells.forEach(function (c) {
+      sh.getRange(c[0], c[1]).setValue(c[2]);
       vals[c[0] - 2][c[1] - 1] = c[2];
-      vals[c[0] - 2][HEAD.length - 1] = now;
+      rows[c[0]] = true;
     });
-    return publish_(vals, true);      // 시트 쓰기 1번
+    Object.keys(rows).forEach(function (r) {
+      sh.getRange(Number(r), HEAD.length).setValue(now);
+      vals[Number(r) - 2][HEAD.length - 1] = now;
+    });
+    return publish_(vals, true);
   } finally { lock.releaseLock(); }
 }
 
@@ -323,7 +346,7 @@ function compute_(s, teams) {
 
 /**
  * 계산 결과를 시트에 반영하고 모든 화면이 읽어 갈 상태를 캐시에 올립니다.
- * vals: 이미 읽어 둔 팀 표(B~L열 포함). dirty: 점수 칸을 바꿨으면 true → 표 전체를 한 번에 씁니다.
+ * vals: 이미 읽어 둔 팀 표(A~L열). dirty: 점수 칸을 방금 썼으면 true → 잠금을 풀기 전에 시트에 확정합니다.
  */
 function publish_(vals, dirty) {
   var s = readSettings_();
@@ -339,8 +362,7 @@ function publish_(vals, dirty) {
     }
   }
   var sh = ensureSheets_().team;
-  if (dirty) sh.getRange(2, 2, MAX_TEAMS, HEAD.length - 1).setValues(vals.map(function (r) { return r.slice(1); }));
-  else if (changed) sh.getRange(2, 9, MAX_TEAMS, 3).setValues(vals.map(function (r) { return r.slice(8, 11); }));
+  if (changed) sh.getRange(2, 9, MAX_TEAMS, 3).setValues(vals.map(function (r) { return r.slice(8, 11); }));
   // 잠금을 풀기 전에 시트에 확실히 기록 → 다음 저장이 항상 최신 값을 읽음(동시 입력 시 덮어쓰기 방지)
   if (dirty || changed) SpreadsheetApp.flush();
   var cache = CacheService.getScriptCache();
@@ -354,11 +376,14 @@ function publish_(vals, dirty) {
     };
     cache.put('meta', JSON.stringify(meta), CACHE_SEC);
   }
-  var ver = Date.now();
-  var state = { ver: ver, settings: s, teams: teams.slice(0, s.teamCount),
-                pinSet: meta.pinSet, appUrl: meta.appUrl, sheetUrl: meta.sheetUrl };
-  cache.putAll({ ver: String(ver), state: JSON.stringify(state) }, CACHE_SEC);
-  return state;
+  var body = { settings: s, teams: teams.slice(0, s.teamCount),
+               pinSet: meta.pinSet, appUrl: meta.appUrl, sheetUrl: meta.sheetUrl };
+  var sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(body), Utilities.Charset.UTF_8));
+  var prev = cache.getAll(['sig', 'ver']);
+  var ver = (prev.sig === sig && prev.ver) ? Number(prev.ver) : Date.now();   // 내용이 같으면 버전 유지
+  body.ver = ver;
+  cache.putAll({ ver: String(ver), state: JSON.stringify(body), sig: sig, pubAt: String(Date.now()) }, CACHE_SEC);
+  return body;
 }
 
 /** 시트에서 사용하지 않는 팀 행을 숨깁니다(데이터는 보존). */
@@ -369,7 +394,7 @@ function showTeamRows_(n) {
 }
 
 function invalidate_() {
-  CacheService.getScriptCache().removeAll(['ver', 'state', 'settings', 'meta']);
+  CacheService.getScriptCache().removeAll(['ver', 'state', 'settings', 'meta', 'sig', 'pubAt']);
 }
 
 function checkPin_(pin) {
