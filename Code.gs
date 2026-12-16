@@ -101,19 +101,7 @@ function getState(sinceVer) {
 }
 
 function setField(team, field, value) {
-  team = Number(team);
-  if (FIELDS.indexOf(field) < 0) throw new Error('알 수 없는 항목입니다.');
-  if (!(team >= 1 && team <= MAX_TEAMS)) throw new Error('팀 번호가 올바르지 않습니다.');
-  var v = cleanNum_(value);
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var sh = ensureSheets_().team;
-    var row = team + 1;
-    sh.getRange(row, FIELDS.indexOf(field) + 2).setValue(v);
-    sh.getRange(row, HEAD.length).setValue(new Date());
-    return publish_();
-  } finally { lock.releaseLock(); }
+  return setFields([[team, field, value]]);
 }
 
 /** 여러 칸을 한 번에 저장합니다. items: [[팀, 항목, 값], ...] */
@@ -127,15 +115,15 @@ function setFields(items) {
     return [team + 1, FIELDS.indexOf(field) + 2, cleanNum_(it[2])];
   });
   var lock = LockService.getScriptLock();
-  lock.waitLock(25000);
+  lock.waitLock(28000);
   try {
-    var sh = ensureSheets_().team;
+    var vals = readBlock_();          // 시트 읽기 1번
     var now = new Date();
     cells.forEach(function (c) {
-      sh.getRange(c[0], c[1]).setValue(c[2]);
-      sh.getRange(c[0], HEAD.length).setValue(now);
+      vals[c[0] - 2][c[1] - 1] = c[2];
+      vals[c[0] - 2][HEAD.length - 1] = now;
     });
-    return publish_();
+    return publish_(vals, true);      // 시트 쓰기 1번
   } finally { lock.releaseLock(); }
 }
 
@@ -160,6 +148,7 @@ function saveSettings(obj, pin) {
       PropertiesService.getScriptProperties().setProperty('adminPin', String(obj.newPin));
     }
     if (obj.clearPin) PropertiesService.getScriptProperties().deleteProperty('adminPin');
+    CacheService.getScriptCache().remove('meta');
     showTeamRows_(tc);
     return publish_();
   } finally { lock.releaseLock(); }
@@ -225,7 +214,9 @@ function ss_() {
   return SpreadsheetApp.openById(id);
 }
 
+var SHEETS_ = null;
 function ensureSheets_() {
+  if (SHEETS_) return SHEETS_;
   var ss = ss_();
   var team = ss.getSheetByName(TEAM_SHEET);
   if (!team) {
@@ -254,16 +245,20 @@ function ensureSheets_() {
     set.setColumnWidth(2, 220);
     set.setColumnWidth(3, 220);
   }
-  return { team: team, set: set };
+  SHEETS_ = { team: team, set: set };
+  return SHEETS_;
 }
 
 function readSettings_() {
+  var cached = CacheService.getScriptCache().get('settings');
+  if (cached) return JSON.parse(cached);
   var sh = ensureSheets_().set;
   var vals = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 2).getDisplayValues();
   var s = {};
   Object.keys(DEFAULTS).forEach(function (k) { s[k] = DEFAULTS[k]; });
   vals.forEach(function (r) { if (r[0] && s.hasOwnProperty(r[0])) s[r[0]] = r[1]; });
   s.teamCount = Math.min(MAX_TEAMS, Math.max(1, Math.round(Number(s.teamCount)) || 10));
+  CacheService.getScriptCache().put('settings', JSON.stringify(s), CACHE_SEC);
   return s;
 }
 
@@ -273,11 +268,16 @@ function writeSettings_(s) {
   SET_KEYS.forEach(function (k) { rows.push([k[0], String(s[k[0]]), k[1]]); });
   sh.getRange(2, 2, rows.length - 1, 1).setNumberFormat('@');
   sh.getRange(1, 1, rows.length, 3).setValues(rows);
+  CacheService.getScriptCache().put('settings', JSON.stringify(s), CACHE_SEC);
 }
 
-function readTeams_() {
-  var sh = ensureSheets_().team;
-  var vals = sh.getRange(2, 1, MAX_TEAMS, HEAD.length).getValues();
+function readBlock_() {
+  return ensureSheets_().team.getRange(2, 1, MAX_TEAMS, HEAD.length).getValues();
+}
+
+function readTeams_() { return teamsFrom_(readBlock_()); }
+
+function teamsFrom_(vals) {
   return vals.map(function (r, i) {
     var t = { no: i + 1 };
     FIELDS.forEach(function (f, j) { t[f] = (r[j + 1] === '' || r[j + 1] === null) ? '' : Number(r[j + 1]); });
@@ -321,27 +321,40 @@ function compute_(s, teams) {
   return res;
 }
 
-function publish_() {
+/**
+ * 계산 결과를 시트에 반영하고 모든 화면이 읽어 갈 상태를 캐시에 올립니다.
+ * vals: 이미 읽어 둔 팀 표(B~L열 포함). dirty: 점수 칸을 바꿨으면 true → 표 전체를 한 번에 씁니다.
+ */
+function publish_(vals, dirty) {
   var s = readSettings_();
-  var teams = readTeams_();
+  if (!vals) vals = readBlock_();
+  var teams = teamsFrom_(vals);
   var calc = compute_(s, teams);
-  var sh = ensureSheets_().team;
-  var out = [];
+  var changed = false;
   for (var i = 0; i < MAX_TEAMS; i++) {
     var c = calc[i];
-    out.push(c ? [c.chairScore, c.has ? c.total : '', c.rank] : ['', '', '']);
+    var out = c ? [c.chairScore, c.has ? c.total : '', c.rank] : ['', '', ''];
+    for (var j = 0; j < 3; j++) {
+      if (String(vals[i][8 + j]) !== String(out[j])) { vals[i][8 + j] = out[j]; changed = true; }
+    }
   }
-  sh.getRange(2, 9, MAX_TEAMS, 3).setValues(out);
-  var ver = Date.now();
-  var state = {
-    ver: ver,
-    settings: s,
-    teams: teams.slice(0, s.teamCount),
-    pinSet: !!PropertiesService.getScriptProperties().getProperty('adminPin'),
-    appUrl: ScriptApp.getService().getUrl() || '',
-    sheetUrl: ss_().getUrl()
-  };
+  var sh = ensureSheets_().team;
+  if (dirty) sh.getRange(2, 2, MAX_TEAMS, HEAD.length - 1).setValues(vals.map(function (r) { return r.slice(1); }));
+  else if (changed) sh.getRange(2, 9, MAX_TEAMS, 3).setValues(vals.map(function (r) { return r.slice(8, 11); }));
   var cache = CacheService.getScriptCache();
+  var meta = cache.get('meta');
+  if (meta) meta = JSON.parse(meta);
+  else {
+    meta = {
+      pinSet: !!PropertiesService.getScriptProperties().getProperty('adminPin'),
+      appUrl: ScriptApp.getService().getUrl() || '',
+      sheetUrl: ss_().getUrl()
+    };
+    cache.put('meta', JSON.stringify(meta), CACHE_SEC);
+  }
+  var ver = Date.now();
+  var state = { ver: ver, settings: s, teams: teams.slice(0, s.teamCount),
+                pinSet: meta.pinSet, appUrl: meta.appUrl, sheetUrl: meta.sheetUrl };
   cache.putAll({ ver: String(ver), state: JSON.stringify(state) }, CACHE_SEC);
   return state;
 }
@@ -354,7 +367,7 @@ function showTeamRows_(n) {
 }
 
 function invalidate_() {
-  CacheService.getScriptCache().removeAll(['ver', 'state']);
+  CacheService.getScriptCache().removeAll(['ver', 'state', 'settings', 'meta']);
 }
 
 function checkPin_(pin) {
