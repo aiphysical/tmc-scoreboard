@@ -355,7 +355,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden)poll
 if(MODE==='demo')window.addEventListener('storage',function(){poll();});
 function setStatus(ok,msg){
   $('dot').className='dot '+(ok?'ok':'bad');
-  $('statusText').textContent=ok?'실시간 연결됨':('연결 끊김'+(msg?': '+msg:''));
+  $('statusText').textContent=ok?(MODE==='demo'?'데모 모드 (서버 미연결)':'실시간 연결됨'):('연결 끊김'+(msg?': '+msg:''));
 }
 setInterval(function(){
   if(lastOk&&Date.now()-lastOk>15000)setStatus(false,'재연결 중…');
