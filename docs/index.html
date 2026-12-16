@@ -32,6 +32,19 @@
   section{display:none} section.on{display:block}
 
   /* ---- 입력 ---- */
+  .quick{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-bottom:12px}
+  .quick label{display:flex;align-items:center;gap:6px;font-weight:700;font-size:14px}
+  .quick input{padding:8px 10px;border:1.5px solid var(--line);border-radius:10px;font-weight:700;font-size:15px}
+  .quick #q-school{width:180px}
+  .qteam{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;margin-left:auto}
+  .qteam button{width:42px;height:42px;border-radius:10px;border:1.5px solid var(--pri);background:#fff;color:var(--pri);font-size:22px;font-weight:900;cursor:pointer}
+  .qteam button:disabled{opacity:.4;cursor:wait}
+  .qteam b{min-width:52px;text-align:center;font-size:22px;color:var(--pri)}
+  .addcard{border:2px dashed #b9c4d8;border-radius:var(--r);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:180px;padding:14px}
+  .addcard button{border:0;border-radius:10px;padding:12px 18px;font-weight:800;cursor:pointer;background:var(--pri);color:#fff;font-size:16px}
+  .addcard button.sub{background:#fff;color:var(--bad);border:1.5px solid var(--bad);font-size:14px;padding:8px 14px}
+  .cards.solo .addcard{display:none}
+  @media (max-width:600px){.quick #q-school{width:150px}.qteam{margin-left:0}}
   .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;align-items:center}
   .chips .lab{font-size:13px;color:var(--muted);margin-right:4px}
   .chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 13px;font-weight:700;cursor:pointer;min-width:46px}
@@ -146,6 +159,11 @@
 
 <main>
   <section id="v-input" class="on">
+    <div class="quick" id="quick">
+      <label for="q-school">학교명 <input id="q-school" maxlength="40" placeholder="학교명" autocomplete="off"></label>
+      <label for="q-date">날짜 <input id="q-date" type="date"></label>
+      <div class="qteam"><span>팀 수</span><button type="button" id="q-minus" aria-label="팀 하나 줄이기" title="마지막 팀 줄이기">−</button><b id="q-count">-</b><button type="button" id="q-plus" aria-label="팀 하나 늘리기" title="팀 하나 늘리기">＋</button></div>
+    </div>
     <div class="chips" id="chips"><span class="lab">우리 팀:</span></div>
     <div class="cards" id="cards"><div class="loading">불러오는 중…</div></div>
   </section>
@@ -295,6 +313,7 @@ var Mock=(function(){
       if(o.newPin)d.pin=String(o.newPin);if(o.clearPin)d.pin='';save(d);return state(d);},
     archiveResults:function(p){var d=load();pin(d,p);var n='기록_'+d.settings.school+'_'+d.settings.date;d.archives.push(n);save(d);var s=state(d);s.message="'"+n+"' 기록을 저장했습니다(데모).";return s;},
     resetScores:function(p,a){var d=load();pin(d,p);if(a)d.archives.push('기록');d.teams.forEach(function(t){FKEYS.forEach(function(k){t[k]='';});t.at='';});save(d);var s=state(d);s.message='모든 점수를 지웠습니다.';return s;},
+    changeTeamCount:function(dl,p){var d=load();pin(d,p);var tc=(+d.settings.teamCount)+Math.round(+dl||0);if(!(tc>=1&&tc<=40))throw new Error('팀 수는 1~40 사이여야 합니다.');d.settings.teamCount=tc;save(d);return state(d);},
     checkAdmin:function(p){pin(load(),p);return true;}
   };
 })();
@@ -378,6 +397,9 @@ function buildInput(n){
     h+='<div class="calc"><span>의자 점수 (자동)</span><b id="cs'+i+'">-</b><span>딱지 점수 (자동)</span><b id="tk'+i+'">0</b></div><div class="when" id="at'+i+'"></div>';
     card.innerHTML=h;cards.appendChild(card);
   }
+  var add=document.createElement('div');add.className='addcard';
+  add.innerHTML='<button type="button" data-delta="1">＋ '+(n+1)+'팀 추가</button>'+(n>1?'<button type="button" class="sub" data-delta="-1">− '+n+'팀 빼기</button>':'');
+  cards.appendChild(add);
   builtFor=n;
   applyTeamFilter();
 }
@@ -401,6 +423,41 @@ $('cards').addEventListener('input',function(e){
   localCalc();
 });
 $('cards').addEventListener('change',function(e){if(e.target.dataset.field)queueSave(e.target,0);});
+$('cards').addEventListener('click',function(e){var b=e.target.closest('[data-delta]');if(b)changeTeams(+b.dataset.delta);});
+
+/* ---------------- 빠른 설정: 학교명 · 날짜 · 팀 수 ---------------- */
+var qBusy=false;
+function setQBusy(on){qBusy=on;$('q-minus').disabled=on;$('q-plus').disabled=on;[].forEach.call(document.querySelectorAll('.addcard button'),function(b){b.disabled=on;});}
+function changeTeams(delta){
+  if(!S||qBusy)return;
+  var n=S.settings.teamCount+delta;
+  if(n<1||n>40){toast('팀 수는 1~40팀까지 정할 수 있습니다.',true);return;}
+  if(delta<0){
+    var c=compute(S.settings,S.teams)[n];
+    if(c&&c.has&&!confirm((n+1)+'팀에 입력된 점수가 있습니다.\n팀을 빼면 화면에서 숨겨집니다(다시 늘리면 그대로 돌아옵니다).\n계속할까요?'))return;
+  }
+  setQBusy(true);
+  call('changeTeamCount',delta,adminPin()).then(function(st){applyState(st);toast('이제 '+st.settings.teamCount+'팀입니다.');},function(e){toast(errMsg(e)+(S&&S.pinSet?' ([설정]에서 PIN을 입력하세요)':''),true);}).then(function(){setQBusy(false);});
+}
+$('q-minus').onclick=function(){changeTeams(-1);};
+$('q-plus').onclick=function(){changeTeams(1);};
+function quickSave(key,el){
+  var v=el.value.trim();
+  if(!S||v===String(S.settings[key]))return;
+  if(key==='school'&&!v){toast('학교명을 입력해 주세요.',true);el.value=S.settings.school;return;}
+  var o={};o[key]=v;
+  el.disabled=true;
+  call('saveSettings',o,adminPin()).then(function(st){applyState(st);toast(key==='school'?'학교명을 바꿨습니다.':'날짜를 바꿨습니다.');},function(e){el.value=S.settings[key];toast(errMsg(e),true);}).then(function(){el.disabled=false;});
+}
+$('q-school').addEventListener('change',function(){quickSave('school',this);});
+$('q-school').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();this.blur();}});
+$('q-date').addEventListener('change',function(){quickSave('date',this);});
+function renderQuick(){
+  var s=S.settings;
+  if(document.activeElement!==$('q-school')&&!$('q-school').disabled)$('q-school').value=s.school||'';
+  if(document.activeElement!==$('q-date')&&!$('q-date').disabled)$('q-date').value=s.date||'';
+  $('q-count').textContent=s.teamCount+'팀';
+}
 $('cards').addEventListener('keydown',function(e){
   var el=e.target;if(!el.dataset.field||e.key!=='Enter')return;
   e.preventDefault();queueSave(el,0);
@@ -590,6 +647,7 @@ function render(prev){
   $('hTitle').textContent=[s.year,s.school,s.title].filter(Boolean).join(' ');
   $('hSub').textContent=(s.subtitle?'('+s.subtitle+') ':'')+dateText(s.date)+' · '+s.teamCount+'팀';
   document.title=s.school+' T.M.C. 점수판';
+  renderQuick();
   renderInput(prev);
   renderBoard();
   renderSettings();

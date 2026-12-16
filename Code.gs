@@ -38,6 +38,7 @@ var API_ACTIONS = {
   saveSettings: function (a) { return saveSettings(a[0] || {}, a[1]); },
   archiveResults: function (a) { return archiveResults(a[0]); },
   resetScores: function (a) { return resetScores(a[0], a[1]); },
+  changeTeamCount: function (a) { return changeTeamCount(a[0], a[1]); },
   checkAdmin: function (a) { return checkAdmin(a[0]); }
 };
 
@@ -61,11 +62,20 @@ function doPost(e) {
 function doGet(e) {
   var p = (e && e.parameter) || {};
   if (p.action) return api_(p.action, p.action === 'getState' ? [p.since] : []);
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('T.M.C. 점수판')
+  var html;
+  try {
+    html = HtmlService.createHtmlOutputFromFile('Index');
+  } catch (err) {
+    // Index.html 없이 서버만 설치한 경우: GitHub 화면으로 안내
+    html = HtmlService.createHtmlOutput(
+      '<p style="font:16px sans-serif;padding:24px">T.M.C. 점수판 서버가 작동 중입니다.<br>' +
+      '<a href="' + PAGE_URL + '" target="_top">점수판 열기 → ' + PAGE_URL + '</a></p>');
+  }
+  return html.setTitle('T.M.C. 점수판')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
+var PAGE_URL = 'https://aiphysical.github.io/tmc-scoreboard/';
 
 /** 처음 한 번 편집기에서 실행해 시트를 만들고 권한을 승인합니다. */
 function setup() {
@@ -126,6 +136,22 @@ function saveSettings(obj, pin) {
       PropertiesService.getScriptProperties().setProperty('adminPin', String(obj.newPin));
     }
     if (obj.clearPin) PropertiesService.getScriptProperties().deleteProperty('adminPin');
+    showTeamRows_(tc);
+    return publish_();
+  } finally { lock.releaseLock(); }
+}
+
+/** 팀 수를 delta만큼 늘리거나 줄입니다(동시에 눌러도 정확히 반영). */
+function changeTeamCount(delta, pin) {
+  checkPin_(pin);
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var s = readSettings_();
+    var tc = Number(s.teamCount) + Math.round(Number(delta) || 0);
+    if (!(tc >= 1 && tc <= MAX_TEAMS)) throw new Error('팀 수는 1~' + MAX_TEAMS + ' 사이여야 합니다.');
+    s.teamCount = tc;
+    writeSettings_(s);
     showTeamRows_(tc);
     return publish_();
   } finally { lock.releaseLock(); }
