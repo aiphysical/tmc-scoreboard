@@ -341,6 +341,8 @@ function publish_(vals, dirty) {
   var sh = ensureSheets_().team;
   if (dirty) sh.getRange(2, 2, MAX_TEAMS, HEAD.length - 1).setValues(vals.map(function (r) { return r.slice(1); }));
   else if (changed) sh.getRange(2, 9, MAX_TEAMS, 3).setValues(vals.map(function (r) { return r.slice(8, 11); }));
+  // 잠금을 풀기 전에 시트에 확실히 기록 → 다음 저장이 항상 최신 값을 읽음(동시 입력 시 덮어쓰기 방지)
+  if (dirty || changed) SpreadsheetApp.flush();
   var cache = CacheService.getScriptCache();
   var meta = cache.get('meta');
   if (meta) meta = JSON.parse(meta);
